@@ -173,6 +173,6 @@ Host 用 `tsc` 构建到 `lib/index.js`；Client 由 `tsdown` 使用 vendored DS
 
 - **只读图谱数据**：`src/wiki/graph.ts` 的 `GraphService.graph(repoId, {branch?, includeArchived?})` 从所选分支 HEAD 的 snapshot 构建节点/边：节点为 active 页面（可选含归档），真实 wikilink 取自正文 `[[pageId|label]]`，同源/目标/文字去重，悬空目标忽略；输出 `degree`/`inDegree`/`outDegree`/`orphan`/`sourceCount`、kind 计数与整体统计，且只读、不写 state/SQLite。
 - **RPC**：`browserGraph`（Client `api.graph`）只读返回上述图；与 `browse` 共用分支解析。
-- **浏览页切换**：Wiki 只读浏览页头部有「页面 / 图谱」切换；图谱模式（`WikiGraph.tsx`）用零外部依赖的 2D SVG 展示：全局图与以当前页面为中心的局部图（深度 1–3）、kind 着色/按度缩放、kind/关键词筛选、显示孤立页/归档页、按钮缩放/拖拽平移/适配、悬停高亮邻居并显示连接数与来源数、点击节点打开原页面、快速跳转下拉。默认另有**同目录结构辅助线**（浅色虚线，可在侧栏关闭，明确不是真实引用；每目录按度选一个锚点，跳过已有真实边的节点对）。布局由 `graph-layout.ts` 确定性力导向计算；无第三方图库或 CDN。
+- **浏览页切换**：Wiki 只读浏览页头部有「页面 / 图谱」切换；图谱模式（`WikiGraph.tsx`）用零外部依赖的 2D SVG 展示：全局图与以当前页面为中心的局部图（深度 1–3）、kind 着色/按度缩放、kind/关键词筛选、显示孤立页/归档页、按钮缩放/拖拽平移/适配、悬停高亮邻居并显示连接数与来源数、点击节点打开原页面、快速跳转下拉。默认另有**同目录结构辅助线**（浅色虚线，可在侧栏关闭，明确不是真实引用；每目录按度选一个锚点，跳过已有真实边的节点对）。布局由 `graph-layout.ts` 确定性力导向计算（局部图固定焦点居中并做碰撞分离）；标签在顶层独立图层按优先级贪心防重叠，预算随缩放增加；无第三方图库或 CDN。
 - **提示词引用指引**：`DEFAULT_WIKI_MEMORY_PROMPT` 新增「让记忆连成网」段：写到已有且相关页面时正文用 `[[目标页面的 pageId|显示文字]]` 引用，先确认 pageId，只链接真实存在且相关的页面，修订时保留并补齐引用；不自动改写已保存的自定义提示词（可在仓库设置恢复默认或手改）。
 - **测试**：`tests/graph.spec.ts` 覆盖图数据/分支/归档/度数与布局/局部图；`tests/client.spec.ts` 与 `tests/client-ui.spec.ts` 追加 endpoint 与图谱模式 UI 测试（切换、真实边/虚线、节点打开页面、kind/搜索/孤立/辅助线/归档过滤、缩放/适配、局部图与错误重试）。图谱本身只读，不改 Wiki。
