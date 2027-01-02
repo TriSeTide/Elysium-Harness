@@ -1,0 +1,22 @@
+{
+  "name": "@trisetide/devouring-ouroboros-p0",
+  "version": "0.0.1-p0",
+  "private": true,
+  "description": "P0 spike: register the Ayla pet MCP and deliver pet events into DSH",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "dsh": "^0.4.0-rc.1",
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

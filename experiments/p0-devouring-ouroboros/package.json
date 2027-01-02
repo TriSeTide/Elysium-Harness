@@ -1,0 +1,12 @@
+{
+  "name": "p0-devouring-ouroboros",
+  "version": "0.0.1-p0",
+  "private": true,
+  "type": "module",
+  "description": "P0 technical spike for Ayla pet host, whole-desktop control, Pet Gateway/MCP and DSH inbound plugin",
+  "scripts": {
+    "gateway": "node src/gateway.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

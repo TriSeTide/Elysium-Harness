@@ -1,0 +1,9 @@
+# P0 spike row: opt-in plugin. Do not install into the real profile until the
+# P0 report says the remote MCP and inbound event flow passed.
+- insert:
+    - id: elysia-devouring-ouroboros-p0
+      name: '@trisetide/devouring-ouroboros-p0'
+      config:
+        gatewayUrl: http://127.0.0.1:8787
+        mode: standalone
+        targetSessionId: ''

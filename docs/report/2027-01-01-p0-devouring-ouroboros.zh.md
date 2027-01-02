@@ -1,0 +1,69 @@
+# P0 Devouring Ouroboros 技术验证报告
+
+> 日期：2027-01-01，2027-01-02 继续验证。状态：**部分通过**，P0 实验代码位于 [`experiments/p0-devouring-ouroboros/`](../../experiments/p0-devouring-ouroboros/README.md)。未开始生产插件实现。
+
+## 1. 环境
+
+- Windows，虚拟桌面物理分辨率 1920×1080，系统缩放 125%；Electron 报告的工作区为 1536×864 DIP。
+- Node 24.22.3（使用 DSH 自带 runtime），Electron 44.11.5（独立安装到临时目录，仅用于本报告验证）。
+- 验证期间没有连接真实 Ayla 后端；Gateway 为本地模拟服务。
+
+## 2. 已验证
+
+| 项目 | 结果 | 证据 |
+|---|---|---|
+| Gateway 能力授权 | 通过 | `scripts/smoke.mjs`：L0 下 `pet_pose`/`pet_say` 成功；未授权 `pet_look` 返回 `capability_denied`；授予 L2 后截图与点击成功。 |
+| 超时语义 | 通过 | 宿主不响应时 `pet_say` 返回 `timeout_unknown`，不伪造成功、不自动重试。 |
+| 位置/租约/epoch | 通过 | `rest` 后工具返回 `not_placed`；短 TTL 不续租后自动回到 `resting` 且 epoch 递增。 |
+| 旧 epoch 取消与迟到结果 | 通过 | `test/gateway.test.mjs`：`rest` 会立即取消等待中的命令并返回 `stale_epoch`；旧宿主迟到结果被 409 `stale_epoch` 拒绝；租约到期同样取消等待命令。 |
+| MCP 协议 | 通过 | stdio `initialize` / `tools/list` / `tools/call`；工具名 `pet_state`、`pet_pose`、`pet_say`、`pet_move`、`pet_look`、`desktop_click`；`pet_look` 返回 image content block 与尺寸元数据。 |
+| 透明宿主外观与占位动作 | 通过 | 真实 Electron 桌面宿主接受 L2 放置，完成 `pet_pose` / `pet_say` / `pet_move`；截图可见透明窗口中的占位蛇与气泡。 |
+| 整个桌面截图 | 通过 | Windows PowerShell GDI 捕获 1920×1080 PNG；宿主经 Gateway/MCP 返回截图；坐标原点与尺寸元数据正确。 |
+| 整个桌面点击 | 通过 | 在真实屏幕上点击安全目标窗口中心；目标页记录到对应 DIP `screenX/screenY`，证明点击实际到达目标，而非只相信 RPC 返回值。 |
+| 插件 standalone / managed | 通过（模拟 ctx） | `test/plugin.test.mjs` 2/2：注册 `ayla-pet` stdio MCP；standalone 调 `sessionController.prompt`；managed 注册两个 Daybreak kind 并调用 `daybreakSentinel.publish`，且不双投。 |
+| 真实 DSH 挂载 | 通过（启动级） | 临时 DSH profile 安装 P0 bundle 后，`real-dsh-check.mjs` 无界面启动真实 DSH web（`--no-open --port 0`），观察到真实 `mcpManager` 启动了 P0 `mcp-server.mjs` 子进程。 |
+| 截图压缩 | 通过（helper + 坐标单测） | JPEG quality 82、最大宽 1600：1920×1080 → 1600×900，约 195 KB（此前 PNG 约 0.5–1.2 MB）；`scale=0.8333`。`coords.test.mjs` 验证缩放/origin 换算。 |
+| 鼠标穿透/拖动 | 未验证 | 代码已写，无自动化证据。 |
+
+已执行的命令（非 UI 部分）：
+
+```text
+node scripts/smoke.mjs
+  P0 gateway/MCP smoke PASSED. Commands delivered: pet_pose, pet_say, pet_look, desktop_click
+
+node --test test/plugin.test.mjs
+  tests 2 / pass 2 / fail 0   （后续与 gateway/coords 一起 6/6 通过）
+
+node scripts/real-dsh-check.mjs
+  PASS real DSH mcpManager launched P0 MCP server: {"pid":35780,...,"name":"DeepSeek Harness.exe"}
+```
+
+Electron 端到端测试成功一次后，用户要求停止前台验证，因此没有继续运行更多会抢占前台/鼠标的测试；用于验证的桌面截图已从本机 `artifacts/` 删除。
+
+## 3. 关键发现
+
+1. **DPI 坐标必须换算。** Electron 的 `BrowserWindow.getBounds()` 与页面 `screenX/screenY` 是 DIP，125% 缩放下目标窗口中心 DIP 为 440,260，物理像素为 550,325。第一次按 DIP 坐标直接调用 GDI/`mouse_event` 导致映射错误与一次测试失败；改用 `screen.dipToScreenPoint`（或明确物理坐标）后通过。生产实现必须统一约定：MCP 截图坐标 = 物理截图像素，宿主负责 `origin` 与 DPI 映射，不能用 DIP 直接当物理坐标。
+2. **整个桌面点击可由系统级 `mouse_event` 完成，但需要目标回执。** 点击是否命中窗口不能以 RPC 返回 `clicked:true` 为准，必须用目标窗口日志/屏幕回读或窗口响应验证。P0 用安全目标窗口记录第一次点击后才判通过。
+3. **截图体积需要控制。** 1920×1080 PNG 约 0.5–1.2 MB；完整桌面在复杂内容下可达数 MB，经 Gateway/MCP 传输会挤占上下文与超时预算。正式实现应压缩、降采样或分块，并设置保留期限。
+4. **租约续期必须由宿主心跳驱动且由 Gateway 校验。** P0 在 `heartbeat` 中续租、在 `poll`/工具调用前检查过期；过期后 epoch 递增、宿主隐藏。真实实现还需把旧宿主 epoch 的迟到结果明确拒绝。
+5. **本机环境存在 `ELECTRON_RUN_AS_NODE=1`。** 从 DSH 进程启动 Electron 测试时必须清除该变量，否则 Electron 会以普通 Node 运行并报 `Cannot find module 'electron'`。
+6. **Linux/Cubism 与资源授权仍未验证。** 本次没有使用任何 Live2D 模型；占位蛇仅验证 Electron 透明窗口与协议，不等于 Live2D 渲染通过。
+7. **旧 epoch 的迟到结果必须拒绝。** 2027-01-02 补充：Placement 变化会立即取消 pending 命令；Gateway 对旧宿主迟到的 `/host/results` 返回 409 `stale_epoch`；租约到期定时器也会取消等待命令，而不是等 MCP 超时。相关单测 2/2 通过。
+8. **截图压缩与坐标缩放。** 默认 JPEG 82、最大宽 1600；返回 `width/height` 为图片尺寸，`desktopWidth/desktopHeight` 为物理桌面尺寸，`scale` 用于 `desktop_click` 反算。只验证了 PowerShell helper 与坐标函数，未在限制解除前重跑前台点击。
+9. **真实 DSH 挂载已验证到 mcpManager 启动 P0 MCP 子进程。** 使用临时 DSH home/profile，`--no-open --port 0`，未接触用户当前 profile；尚未通过真实模型验证工具列表或 Daybreak 唤醒完整回合。
+
+## 4. 未验证/待办
+
+- 真实 Live2D 运行时、模型加载性能、动作/口型与模型授权。
+- 鼠标穿透、命中区切换、拖动的人工/自动化验证（代码已写但未通过证据）。
+- 在真实 DSH 临时 profile 中确认工具列表出现在真实模型工具面，以及 Daybreak 订阅/唤醒完整回合（已确认 `mcpManager` 启动 P0 MCP 子进程）。
+- 多显示器混合 DPI 的坐标映射；当前只有单显示器 125%。
+- 真实模型工具调用闭环（当前只到 mcpManager 启动子进程）。
+- OBS 工具、直播弹幕、Android 宿主、访客迁移与真实 Ayla 账号/位置后端。
+
+## 5. 建议下一步
+
+1. 先做 **Live2D 模型授权与运行时 PoC**，通过后再把占位蛇替换为真实渲染。
+2. 为整个桌面能力补“本机逐项同意 + 急停 + 审计”的真实 UI 流程；P0 中只有本地 admin 授权，不能直接上线。
+3. 在临时 DSH profile 中挂载 P0 插件，验证真实 `mcpManager` 与 Daybreak；不要在用户当前运行 profile 中直接启用。
+4. 把桌面截图改为可配置压缩与尺寸上限，并把 `desktop_click` 的目标回执纳入验收。

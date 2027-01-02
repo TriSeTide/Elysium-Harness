@@ -1,0 +1,6 @@
+{
+  "name": "p0-devouring-ouroboros-host",
+  "version": "0.0.0",
+  "private": true,
+  "main": "main.cjs"
+}
