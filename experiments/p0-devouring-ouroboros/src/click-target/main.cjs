@@ -7,6 +7,8 @@ const READY = process.env.P0_TARGET_READY || path.join(app.getPath('temp'), 'p0-
 const WIDTH = 560
 const HEIGHT = 320
 const LIFETIME_MS = Number(process.env.P0_TARGET_LIFETIME_MS || 60_000)
+const TOPMOST = process.env.P0_TARGET_TOPMOST !== '0'
+const TOPMOST_LEVEL = process.env.P0_TARGET_LEVEL || 'screen-saver'
 
 let win
 
@@ -23,7 +25,7 @@ app.whenReady().then(() => {
     y: Math.max(area.y, Math.min(y, area.y + area.height - HEIGHT)),
     width: WIDTH,
     height: HEIGHT,
-    alwaysOnTop: true,
+    alwaysOnTop: TOPMOST,
     title: 'P0 Click Target',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -32,9 +34,10 @@ app.whenReady().then(() => {
       sandbox: false,
     },
   })
-  win.setAlwaysOnTop(true, 'screen-saver')
+  if (TOPMOST) win.setAlwaysOnTop(true, TOPMOST_LEVEL)
   win.loadFile(path.join(__dirname, 'index.html'))
   win.show()
+  win.moveTop()
   win.focus()
   win.webContents.once('did-finish-load', () => {
     const bounds = win.getBounds()

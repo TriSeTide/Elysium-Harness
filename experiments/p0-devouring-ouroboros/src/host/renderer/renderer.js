@@ -20,22 +20,16 @@ function insidePet(x, y) {
 function setIgnore(ignore) {
   if (ignoring === ignore) return
   ignoring = ignore
+  bridge.debug?.(`ignore=${ignore}`)
   bridge.setIgnore(ignore)
 }
-
-window.addEventListener('mousemove', (event) => {
-  if (dragging) return
-  setIgnore(!insidePet(event.clientX, event.clientY))
-})
-
-window.addEventListener('mouseleave', () => {
-  if (!dragging) setIgnore(true)
-})
 
 pet.addEventListener('pointerdown', (event) => {
   if (event.button !== 0) return
   event.preventDefault()
+  bridge.debug?.(`pointerdown ${Math.round(event.clientX)},${Math.round(event.clientY)}`)
   setIgnore(false)
+  bridge.dragging?.(true)
   pet.setPointerCapture(event.pointerId)
   dragging = true
   moved = false
@@ -58,6 +52,8 @@ pet.addEventListener('pointermove', (event) => {
 pet.addEventListener('pointerup', (event) => {
   if (!dragging) return
   dragging = false
+  bridge.dragging?.(false)
+  bridge.debug?.(`pointerup moved=${moved}`)
   try { pet.releasePointerCapture(event.pointerId) } catch {}
   if (!moved) {
     const now = Date.now()
@@ -71,11 +67,11 @@ pet.addEventListener('pointerup', (event) => {
       to: { x: Math.round(event.screenX), y: Math.round(event.screenY) },
     })
   }
-  setIgnore(!insidePet(event.clientX, event.clientY))
 })
 
 pet.addEventListener('pointercancel', () => {
   dragging = false
+  bridge.dragging?.(false)
 })
 
 closeButton.addEventListener('pointerdown', (event) => {
@@ -119,3 +115,7 @@ if (bridge) {
 
 // Start in pass-through mode; the first forwarded move enters the hit area.
 bridge.setIgnore(true)
+window.setTimeout(() => {
+  const rect = pet.getBoundingClientRect()
+  bridge.debug?.(`layout inner=${window.innerWidth}x${window.innerHeight} pet=${Math.round(rect.left)},${Math.round(rect.top)},${Math.round(rect.width)}x${Math.round(rect.height)}`)
+}, 300)

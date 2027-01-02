@@ -167,7 +167,9 @@ if ($Action -eq 'click') {
     [pscustomobject]@{ ok = $false; error = 'SetCursorPos failed' } | ConvertTo-Json -Compress
     exit 1
   }
-  Start-Sleep -Milliseconds 40
+  # Give the renderer time to process the forwarded mousemove and toggle
+  # Electron's ignore-mouse mode before the button event is injected.
+  Start-Sleep -Milliseconds 150
   for ($i = 0; $i -lt $Count; $i++) {
     [P0Native]::mouse_event([uint32]$down, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 30

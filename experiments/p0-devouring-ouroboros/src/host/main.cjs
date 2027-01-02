@@ -14,10 +14,12 @@ const SHOW_ON_START = process.env.P0_SHOW_ON_START === '1'
 const SCREENSHOT_FORMAT = process.env.P0_SCREENSHOT_FORMAT === 'png' ? 'png' : 'jpeg'
 const SCREENSHOT_QUALITY = Number(process.env.P0_SCREENSHOT_QUALITY || 82)
 const SCREENSHOT_MAX_WIDTH = Number(process.env.P0_SCREENSHOT_MAX_WIDTH || 1600)
+const DEBUG = process.env.P0_HOST_DEBUG === '1'
 const PS1 = path.join(__dirname, 'windows-desktop.ps1')
 const LOG_FILE = process.env.P0_HOST_LOG || ''
 const WIN_WIDTH = 340
 const WIN_HEIGHT = 400
+const PET_HIT = { left: 60, top: 140, width: 220, height: 250 }
 
 let win
 let hostToken = null
@@ -27,6 +29,9 @@ let activeEpoch = 0
 let lastCapture = null
 let running = true
 let pollAbort = null
+let dragging = false
+let ignoring = true
+let wasInside = false
 
 function log(...args) {
   const line = `[p0-host ${new Date().toISOString()}] ${args.join(' ')}`
@@ -72,6 +77,47 @@ async function api(pathname, options = {}) {
 
 function postCommand(command) {
   win?.webContents.send('pet:command', command)
+}
+
+function applyIgnore(ignore) {
+  if (!win || win.isDestroyed()) return
+  if (ignoring === ignore) return
+  ignoring = ignore
+  win.setIgnoreMouseEvents(ignore, { forward: true })
+}
+
+function hitTestLoop() {
+  if (!win || win.isDestroyed()) return
+  if (!placed) {
+    wasInside = false
+    applyIgnore(true)
+    return
+  }
+  if (dragging) {
+    applyIgnore(false)
+    return
+  }
+  const point = screen.getCursorScreenPoint()
+  const bounds = win.getBounds()
+  const inside = point.x >= bounds.x + PET_HIT.left
+    && point.x < bounds.x + PET_HIT.left + PET_HIT.width
+    && point.y >= bounds.y + PET_HIT.top
+    && point.y < bounds.y + PET_HIT.top + PET_HIT.height
+  const nextIgnore = !inside
+  if (inside && !wasInside) {
+    // Other topmost windows (including our P0 click target) may have been
+    // raised after this host was shown. Re-assert the host on hover so a real
+    // click lands on the pet, not on whatever was raised above it.
+    try {
+      win.setAlwaysOnTop(true, 'screen-saver')
+      win.moveTop()
+    } catch {}
+  }
+  wasInside = inside
+  if (DEBUG && nextIgnore !== ignoring) {
+    log('hit-test ignore=', nextIgnore, 'cursor=', JSON.stringify(point), 'bounds=', JSON.stringify(bounds), 'inside=', inside)
+  }
+  applyIgnore(nextIgnore)
 }
 
 function applyState(state) {
@@ -186,6 +232,7 @@ async function clickDesktop(params) {
   const x = Number(params.x)
   const y = Number(params.y)
   const { screenX, screenY } = toScreenPoint(lastCapture, x, y)
+  if (DEBUG) log('desktop_click screen=', screenX, screenY, 'capture=', JSON.stringify(lastCapture), 'cursor=', JSON.stringify(screen.getCursorScreenPoint()), 'bounds=', JSON.stringify(win.getBounds()), 'ignoring=', ignoring)
   const result = await runPowerShell([
     '-Action', 'click',
     '-X', String(screenX),
@@ -343,6 +390,7 @@ function createWindow() {
     win.setAlwaysOnTop(true, 'screen-saver')
   } catch {}
   win.setIgnoreMouseEvents(true, { forward: true })
+  ignoring = true
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'))
   win.on('closed', () => {
     running = false
@@ -351,8 +399,12 @@ function createWindow() {
 }
 
 ipcMain.on('pet:ignore', (_event, ignore) => {
-  if (!win || win.isDestroyed()) return
-  win.setIgnoreMouseEvents(Boolean(ignore), { forward: true })
+  if (dragging) return
+  applyIgnore(Boolean(ignore))
+})
+ipcMain.on('pet:dragging', (_event, active) => {
+  dragging = Boolean(active)
+  applyIgnore(!dragging)
 })
 ipcMain.on('pet:drag', (_event, point) => {
   if (!win || win.isDestroyed()) return
@@ -370,6 +422,9 @@ ipcMain.on('pet:interaction', async (_event, interaction) => {
     log('interaction failed:', error.message)
   }
 })
+ipcMain.on('pet:debug', (_event, message) => {
+  if (DEBUG) log('renderer:', String(message))
+})
 ipcMain.on('pet:quit', () => app.quit())
 
 const gotLock = app.requestSingleInstanceLock()
@@ -378,6 +433,7 @@ if (!gotLock) {
 } else {
   app.whenReady().then(() => {
     createWindow()
+    setInterval(hitTestLoop, 33).unref?.()
     log('started pid=' + process.pid + ' gateway=' + GATEWAY_URL)
     pollLoop().catch((error) => log('poll loop exited:', error.message))
     heartbeatLoop().catch(() => {})

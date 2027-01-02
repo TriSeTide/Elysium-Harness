@@ -92,10 +92,14 @@ async function main() {
   const userDataTarget = path.join(os.tmpdir(), `p0-target-ud-${runId}`)
   const targetLog = path.join(ARTIFACTS, 'target-clicks.jsonl')
   const targetReady = path.join(ARTIFACTS, 'target-ready.json')
+  const target2Log = path.join(ARTIFACTS, 'target2-clicks.jsonl')
+  const target2Ready = path.join(ARTIFACTS, 'target2-ready.json')
   const hostLog = path.join(ARTIFACTS, 'host-events.log')
   for (const file of [
     targetLog,
     targetReady,
+    target2Log,
+    target2Ready,
     hostLog,
     path.join(ARTIFACTS, 'last-screen.png'),
     path.join(ARTIFACTS, 'last-screen.jpg'),
@@ -133,6 +137,7 @@ async function main() {
       P0_HOST_LIFETIME_MS: '120000',
       P0_HOST_LOG: hostLog,
       P0_ARTIFACTS_DIR: ARTIFACTS,
+      P0_HOST_DEBUG: '1',
     }, userDataHost)
 
     // The host registers on startup; /admin/place returns 404 until it has.
@@ -190,10 +195,111 @@ async function main() {
       })
     }, 8_000, 'click target to record the real click')
     console.log('PASS click reached the target window:', fs.readFileSync(targetLog, 'utf8').trim())
+
+    // ---- mouse hit region / pass-through test ----
+    // A second target is placed behind the always-on-top pet host. The pet
+    // host has a transparent window with one interactive pet rect.
+    killTree(target.child)
+    target = null
+    await sleep(500)
+    target = spawnElectron('target2', TARGET_APP, {
+      P0_TARGET_LOG: target2Log,
+      P0_TARGET_READY: target2Ready,
+      P0_TARGET_TOPMOST: '1',
+      P0_TARGET_LEVEL: 'floating',
+      P0_TARGET_LIFETIME_MS: '90000',
+    }, `${userDataTarget}-2`)
+    await waitFor(() => fs.existsSync(target2Ready), 15_000, 'second click target ready file')
+    const ready2 = JSON.parse(fs.readFileSync(target2Ready, 'utf8'))
+    await sleep(600)
+    const sf = Number(ready2.scaleFactor) > 0 ? Number(ready2.scaleFactor) : 1
+    const dipToPhysical = (dipX, dipY) => ({ x: Math.round(dipX * sf), y: Math.round(dipY * sf) })
+    const petCenterOffset = { x: 170, y: 265 }
+    const workArea = move.result.display
+    const desiredHostLeft = ready2.center.x - petCenterOffset.x
+    const desiredHostTop = ready2.center.y - petCenterOffset.y
+    const normX = (desiredHostLeft - workArea.x) / (workArea.width - 340)
+    const normY = (desiredHostTop - workArea.y) / (workArea.height - 400)
+    const hostMove = await tool(gateway, 'pet_move', {
+      x: Math.max(0, Math.min(1, normX)),
+      y: Math.max(0, Math.min(1, normY)),
+    })
+    assert.equal(hostMove.ok, true, `interaction host move failed: ${JSON.stringify(hostMove)}`)
+    const hostPos = hostMove.result
+    await sleep(500)
+    console.log('interaction phase host DIP:', hostPos.x, hostPos.y, 'target center DIP:', ready2.center, 'scaleFactor:', sf)
+    const diag = await tool(gateway, 'pet_look')
+    if (diag.ok && diag.result.imageBase64) {
+      const diagExt = diag.result.mimeType === 'image/jpeg' ? '.jpg' : '.png'
+      fs.writeFileSync(path.join(ARTIFACTS, `interaction${diagExt}`), Buffer.from(diag.result.imageBase64, 'base64'))
+    }
+
+    async function getEvents() {
+      const response = await fetch(`${gateway.url}/events?since=0&wait=0`, {
+        headers: { authorization: `Bearer ${MCP_TOKEN}` },
+      })
+      const data = await response.json()
+      assert.equal(data.ok, true)
+      return data.events
+    }
+    const eventsBefore = (await getEvents()).filter((event) => event.type === 'pet-interaction').length
+    const petPhysical = dipToPhysical(hostPos.x + petCenterOffset.x, hostPos.y + petCenterOffset.y)
+    const petShot = {
+      x: Math.round((petPhysical.x - origin.x) * scale),
+      y: Math.round((petPhysical.y - origin.y) * scale),
+    }
+    const petClick = await tool(gateway, 'desktop_click', { x: petShot.x, y: petShot.y, button: 'left', count: 1 })
+    assert.equal(petClick.ok, true, `pet hit click failed: ${JSON.stringify(petClick)}`)
+    await sleep(900)
+    const firstInteractions = (await getEvents()).filter((event) => event.type === 'pet-interaction')
+    if (firstInteractions.length === eventsBefore) {
+      // Windows may consume the first click on an inactive transparent window
+      // to activate it. Record this and try once more, as a real user would.
+      console.log('NOTE first click did not produce interaction (likely window activation); clicking again')
+      const secondClick = await tool(gateway, 'desktop_click', { x: petShot.x, y: petShot.y, button: 'left', count: 1 })
+      assert.equal(secondClick.ok, true, `second pet hit click failed: ${JSON.stringify(secondClick)}`)
+    }
+    await waitFor(async () => {
+      const interactions = (await getEvents()).filter((event) => event.type === 'pet-interaction')
+      return interactions.length > eventsBefore
+    }, 5_000, 'pet interaction event after clicking pet hit region')
+    const interactionsAfter = (await getEvents()).filter((event) => event.type === 'pet-interaction')
+    const lastInteraction = interactionsAfter[interactionsAfter.length - 1]
+    assert.ok(['tap', 'double_tap'].includes(lastInteraction.payload.interaction), 'unexpected interaction type')
+    const target2AfterPet = fs.existsSync(target2Log)
+      ? fs.readFileSync(target2Log, 'utf8').trim().split(/\r?\n/u).filter(Boolean)
+      : []
+    assert.equal(target2AfterPet.length, 0, `pet click leaked through to target: ${target2AfterPet.join(' | ')}`)
+    console.log('PASS pet hit region received click; interaction event:', JSON.stringify(lastInteraction.payload.interaction))
+
+    const transparentDip = { x: hostPos.x + 10, y: hostPos.y + 160 }
+    const transparentPhysical = dipToPhysical(transparentDip.x, transparentDip.y)
+    const transparentShot = {
+      x: Math.round((transparentPhysical.x - origin.x) * scale),
+      y: Math.round((transparentPhysical.y - origin.y) * scale),
+    }
+    const passClick = await tool(gateway, 'desktop_click', { x: transparentShot.x, y: transparentShot.y, button: 'left', count: 1 })
+    assert.equal(passClick.ok, true, `pass-through click failed: ${JSON.stringify(passClick)}`)
+    await waitFor(() => {
+      if (!fs.existsSync(target2Log)) return false
+      const lines = fs.readFileSync(target2Log, 'utf8').trim().split(/\r?\n/u).filter(Boolean)
+      return lines.some((line) => {
+        try {
+          const entry = JSON.parse(line)
+          return Math.abs(entry.screenX - transparentDip.x) <= 3 && Math.abs(entry.screenY - transparentDip.y) <= 3
+        } catch {
+          return false
+        }
+      })
+    }, 5_000, 'transparent region click to pass through to target')
+    await sleep(400)
+    const interactionsAfterPass = (await getEvents()).filter((event) => event.type === 'pet-interaction')
+    assert.equal(interactionsAfterPass.length, interactionsAfter.length, 'click in transparent region unexpectedly produced a pet interaction')
+    console.log('PASS transparent region click passed through to target:', fs.readFileSync(target2Log, 'utf8').trim())
     console.log('ARTIFACTS:', ARTIFACTS)
   } catch (error) {
     console.error('P0 Electron e2e FAILED:', error)
-    for (const file of [path.join(ARTIFACTS, 'host-events.log'), path.join(ARTIFACTS, 'host.log'), path.join(ARTIFACTS, 'target.log')]) {
+    for (const file of [path.join(ARTIFACTS, 'host-events.log'), path.join(ARTIFACTS, 'host.log'), path.join(ARTIFACTS, 'target.log'), path.join(ARTIFACTS, 'target2.log')]) {
       if (fs.existsSync(file)) console.error(`--- ${path.basename(file)} ---\n${fs.readFileSync(file, 'utf8').slice(-4000)}`)
     }
     process.exitCode = 1

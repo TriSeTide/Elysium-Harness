@@ -16,7 +16,7 @@
 | `src/mcp-server.mjs` | stdio MCP server；由 DSH `mcpManager` 或任意 MCP 客户端启动。 |
 | `src/host/` | Electron 透明桌宠宿主；当前形象是可替换的占位蛇，不是 Live2D 模型。 |
 | `src/host/coords.cjs` | 截图坐标 → 物理桌面坐标的换算（origin + scale）。 |
-| `src/host/windows-desktop.ps1` | 整个桌面截图、鼠标点击、屏幕信息；使用 GDI + `mouse_event`。 |
+| `src/host/windows-desktop.ps1` | 整个桌面截图（PNG/JPEG、缩放）、鼠标点击、屏幕信息；使用 GDI + `mouse_event`。 |
 | `src/click-target/` | 验证“整个桌面点击”的安全目标窗口，仅记录点击日志。 |
 | `src/plugin/` | P0 的 DSH 插件原型（纯 ESM）；生产插件仍需 TypeScript、Host+Client、设置页。 |
 | `scripts/smoke.mjs` | Gateway + MCP + 模拟宿主冒烟。 |
@@ -42,7 +42,7 @@ $env:P0_ELECTRON = $electron
 & $node .\scripts\e2e-electron.mjs
 ```
 
-没有 `P0_ELECTRON` 时脚本会找本目录的 `node_modules/electron/dist/electron.exe`。装 Electron 后要把 `ELECTRON_RUN_AS_NODE` 从子进程环境里移除（测试脚本已经处理）。
+没有 `P0_ELECTRON` 时脚本会找本目录的 `node_modules/electron/dist/electron.exe`。装 Electron 后要把 `ELECTRON_RUN_AS_NODE` 从子进程环境里移除（测试脚本已经处理）。`e2e-electron.mjs` 会打开真实窗口、移动鼠标并点击安全目标窗口，运行前请让用户暂时不要动鼠标。
 
 真实 DSH 挂载检查使用**临时** DSH home，不修改用户当前 profile：
 
@@ -64,11 +64,11 @@ $env:P0_DSH_HOME = $home2
 ## 已知限制（P0）
 
 - `src/host` 是占位 2D 蛇，**没有验证 Live2D Cubism 运行时、模型加载、动作参数和口型**；本地没有可核实可用于直播的 Live2D 模型，旧爱莉模型也禁止直播。
-- 鼠标穿透/命中切换代码已写入，但未做自动化验证；需要人工确认透明区域点击穿透、桌宠区域命中与拖动。
+- 命中区使用主进程每 33ms 轮询光标位置并与桌宠矩形比较；实测桌宠区域点击产生 `tap` 互动事件，透明区域点击穿透到下方安全目标窗口。悬停进入桌宠时会重新 `setAlwaysOnTop/moveTop`，避免后创建的顶层窗口（例如测试目标）盖住桌宠。**拖动、右键和双击尚未单独验证**。
 - 全局能力（`screen.read` / `desktop.input`）在 P0 用 `L2_CAPABILITIES` 直接授予；真实流程必须由主人/目标电脑本机逐项同意。
 - Gateway 只监听 `127.0.0.1`、无 TLS/持久化/多租户；不是生产网关。
 - 真实 DSH 挂载已验证到“真实 `mcpManager` 启动 P0 MCP 子进程”，但没有通过真实模型/UI 读取工具列表、没有验证 Daybreak 订阅后唤醒完整回合。
-- 整个桌面截图默认 JPEG 质量 82、最大宽 1600（1920×1080 → 1600×900，约 195 KB）；`desktop_click` 会按 `scale` 反算物理坐标。缩放后的 Electron 端到端测试因前台限制未重跑，只通过了纯坐标换算测试与 PowerShell 截图测试。
+- 整个桌面截图默认 JPEG 质量 82、最大宽 1600（1920×1080 → 1600×900，约 130–200 KB）；`desktop_click` 会按 `scale` 反算物理坐标。缩放后的 Electron 端到端测试已通过：截图坐标 (458,271) 换算为物理 (550,325)，命中安全目标窗口中心。
 - OBS、直播弹幕、Android 宿主、访客迁移属于后续阶段，P0 未开始。
 
 ## 产物与隐私
