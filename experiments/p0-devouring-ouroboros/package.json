@@ -8,5 +8,9 @@
     "gateway": "node src/gateway.mjs",
     "smoke": "node scripts/smoke.mjs",
     "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "pixi-live2d-display": "0.4.0",
+    "pixi.js": "6.5.10"
   }
 }

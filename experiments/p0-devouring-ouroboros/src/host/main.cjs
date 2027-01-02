@@ -2,6 +2,8 @@ const { app, BrowserWindow, ipcMain, screen } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
+const http = require('node:http')
+const crypto = require('node:crypto')
 const { execFile } = require('node:child_process')
 const { toScreenPoint } = require('./coords.cjs')
 
@@ -15,6 +17,7 @@ const SCREENSHOT_FORMAT = process.env.P0_SCREENSHOT_FORMAT === 'png' ? 'png' : '
 const SCREENSHOT_QUALITY = Number(process.env.P0_SCREENSHOT_QUALITY || 82)
 const SCREENSHOT_MAX_WIDTH = Number(process.env.P0_SCREENSHOT_MAX_WIDTH || 1600)
 const DEBUG = process.env.P0_HOST_DEBUG === '1'
+const LIVE2D_MODEL = process.env.P0_LIVE2D_MODEL || ''
 const PS1 = path.join(__dirname, 'windows-desktop.ps1')
 const LOG_FILE = process.env.P0_HOST_LOG || ''
 const WIN_WIDTH = 340
@@ -32,6 +35,8 @@ let pollAbort = null
 let dragging = false
 let ignoring = true
 let wasInside = false
+let modelServer = null
+let modelUrl = null
 
 function log(...args) {
   const line = `[p0-host ${new Date().toISOString()}] ${args.join(' ')}`
@@ -160,6 +165,64 @@ function runPowerShell(args, timeoutMs = 20_000) {
       },
     )
     child.on('error', reject)
+  })
+}
+
+function startModelServer(modelFile) {
+  const modelDir = path.resolve(path.dirname(modelFile))
+  const modelName = path.basename(modelFile)
+  const token = crypto.randomBytes(18).toString('hex')
+  const prefix = `/model/${token}/`
+  const mime = {
+    '.json': 'application/json; charset=utf-8',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.moc3': 'application/octet-stream',
+    '.js': 'text/javascript; charset=utf-8',
+  }
+  const server = http.createServer((req, res) => {
+    try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1')
+      if (req.method !== 'GET' || !url.pathname.startsWith(prefix)) {
+        res.writeHead(404)
+        res.end()
+        return
+      }
+      const relative = decodeURIComponent(url.pathname.slice(prefix.length))
+      const file = path.resolve(modelDir, relative)
+      if (file !== modelDir && !file.startsWith(modelDir + path.sep)) {
+        res.writeHead(403)
+        res.end()
+        return
+      }
+      fs.readFile(file, (error, data) => {
+        if (error) {
+          res.writeHead(404)
+          res.end()
+          return
+        }
+        res.writeHead(200, {
+          'content-type': mime[path.extname(file).toLowerCase()] || 'application/octet-stream',
+          'cache-control': 'no-store',
+          'access-control-allow-origin': '*',
+        })
+        res.end(data)
+      })
+    } catch {
+      res.writeHead(400)
+      res.end()
+    }
+  })
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      resolve({
+        server,
+        url: `http://127.0.0.1:${address.port}${prefix}${encodeURIComponent(modelName)}`,
+      })
+    })
   })
 }
 
@@ -391,7 +454,9 @@ function createWindow() {
   } catch {}
   win.setIgnoreMouseEvents(true, { forward: true })
   ignoring = true
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'))
+  const indexPath = path.join(__dirname, 'renderer', 'index.html')
+  if (modelUrl) win.loadFile(indexPath, { query: { model: modelUrl } })
+  else win.loadFile(indexPath)
   win.on('closed', () => {
     running = false
     app.quit()
@@ -431,7 +496,17 @@ const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    if (LIVE2D_MODEL) {
+      try {
+        const started = await startModelServer(LIVE2D_MODEL)
+        modelServer = started.server
+        modelUrl = started.url
+        log('model server ready:', LIVE2D_MODEL)
+      } catch (error) {
+        log('model server failed:', error.message)
+      }
+    }
     createWindow()
     setInterval(hitTestLoop, 33).unref?.()
     log('started pid=' + process.pid + ' gateway=' + GATEWAY_URL)
@@ -448,5 +523,6 @@ if (!gotLock) {
   app.on('before-quit', () => {
     running = false
     pollAbort?.abort()
+    try { modelServer?.close() } catch {}
   })
 }

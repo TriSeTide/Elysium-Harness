@@ -1,6 +1,7 @@
 const pet = document.getElementById('pet')
 const bubble = document.getElementById('bubble')
 const closeButton = document.getElementById('close')
+const live2dCanvas = document.getElementById('live2d-canvas')
 const bridge = window.petBridge
 
 let ignoring = true
@@ -11,6 +12,8 @@ let downPoint = { x: 0, y: 0 }
 let lastTapAt = 0
 let sayTimer = null
 let poseTimer = null
+let live2dModel = null
+let pendingPose = 'idle'
 
 function insidePet(x, y) {
   const rect = pet.getBoundingClientRect()
@@ -81,6 +84,7 @@ closeButton.addEventListener('pointerdown', (event) => {
 
 function pulsePose(pose) {
   pet.dataset.pose = pose
+  applyLive2DPose(pose)
   clearTimeout(poseTimer)
   poseTimer = setTimeout(() => {
     pet.dataset.pose = 'idle'
@@ -95,11 +99,89 @@ function showSay(text) {
   sayTimer = setTimeout(() => bubble.classList.remove('show'), duration)
 }
 
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script')
+    script.src = src
+    script.onload = () => resolve()
+    script.onerror = () => reject(new Error(`script load failed: ${src}`))
+    document.head.appendChild(script)
+  })
+}
+
+function reportLive2DResult(label, result) {
+  if (result && typeof result.then === 'function') {
+    result.then((ok) => bridge.debug?.(`live2d ${label} -> ${String(ok)}`)).catch((error) => bridge.debug?.(`live2d ${label} error: ${error.message}`))
+  } else {
+    bridge.debug?.(`live2d ${label} -> ${String(result)}`)
+  }
+}
+
+function applyLive2DPose(pose) {
+  pendingPose = pose || 'idle'
+  if (!live2dModel) return
+  const priority = (window.PIXI && window.PIXI.live2d && window.PIXI.live2d.MotionPriority) || { IDLE: 1, NORMAL: 2, FORCE: 3 }
+  try {
+    if (pendingPose === 'wave') {
+      reportLive2DResult('motion Show#1', live2dModel.motion('Show', 1, priority.FORCE))
+    } else if (pendingPose === 'happy') {
+      reportLive2DResult('expression 笑容 OK', live2dModel.expression('笑容 OK'))
+      reportLive2DResult('motion Show#12', live2dModel.motion('Show', 12, priority.FORCE))
+    } else if (pendingPose === 'think') {
+      reportLive2DResult('motion Show#10', live2dModel.motion('Show', 10, priority.FORCE))
+    } else if (pendingPose === 'sleep') {
+      reportLive2DResult('expression 轻合右眼', live2dModel.expression('轻合右眼'))
+    } else if (pendingPose === 'nod') {
+      reportLive2DResult('motion Show#0', live2dModel.motion('Show', 0, priority.FORCE))
+    } else {
+      reportLive2DResult('motion Idle#0', live2dModel.motion('Idle', 0, priority.IDLE))
+    }
+    bridge.debug?.(`live2d pose applied: ${pendingPose}`)
+  } catch (error) {
+    bridge.debug?.(`live2d pose error: ${error.message}`)
+  }
+}
+
+async function initLive2D(modelUrl) {
+  await loadScript('vendor/pixi.min.js')
+  await loadScript('vendor/live2dcubismcore.min.js')
+  await loadScript('vendor/cubism4.min.js')
+  if (!window.PIXI || !window.PIXI.live2d || !window.PIXI.live2d.Live2DModel) {
+    throw new Error('PIXI.live2d.Live2DModel unavailable')
+  }
+  const app = new window.PIXI.Application({
+    view: live2dCanvas,
+    width: 220,
+    height: 250,
+    backgroundAlpha: 0,
+    antialias: true,
+    autoDensity: true,
+    resolution: window.devicePixelRatio || 1,
+    preserveDrawingBuffer: true,
+  })
+  const model = await window.PIXI.live2d.Live2DModel.from(modelUrl)
+  const modelWidth = model.width
+  const modelHeight = model.height
+  app.stage.addChild(model)
+  const margin = 4
+  const scale = Math.min((220 - margin * 2) / modelWidth, (250 - margin * 2) / modelHeight)
+  if (model.anchor && typeof model.anchor.set === 'function') model.anchor.set(0.5, 0.5)
+  model.scale.set(scale)
+  model.x = 110
+  model.y = 125
+  pet.classList.add('live2d')
+  live2dModel = model
+  window.__p0Live2D = { app, model }
+  bridge.debug?.(`live2d loaded size=${Math.round(modelWidth)}x${Math.round(modelHeight)} scale=${scale.toFixed(4)}`)
+  applyLive2DPose(pendingPose)
+}
+
 if (bridge) {
   bridge.onCommand((command) => {
     if (!command || typeof command !== 'object') return
     if (command.kind === 'pose' && typeof command.pose === 'string') {
       pet.dataset.pose = command.pose
+      applyLive2DPose(command.pose)
       clearTimeout(poseTimer)
       if (command.pose !== 'idle' && command.pose !== 'sleep' && command.pose !== 'think') {
         poseTimer = setTimeout(() => { pet.dataset.pose = 'idle' }, 2400)
@@ -108,6 +190,7 @@ if (bridge) {
       showSay(String(command.text || ''))
     } else if (command.kind === 'state' && command.state === 'resting') {
       pet.dataset.pose = 'idle'
+      applyLive2DPose('idle')
       bubble.classList.remove('show')
     }
   })
@@ -115,6 +198,12 @@ if (bridge) {
 
 // Start in pass-through mode; the first forwarded move enters the hit area.
 bridge.setIgnore(true)
+const live2dUrl = new URLSearchParams(location.search).get('model')
+if (live2dUrl) {
+  initLive2D(live2dUrl).catch((error) => {
+    bridge.debug?.(`live2d load failed: ${error.message}`)
+  })
+}
 window.setTimeout(() => {
   const rect = pet.getBoundingClientRect()
   bridge.debug?.(`layout inner=${window.innerWidth}x${window.innerHeight} pet=${Math.round(rect.left)},${Math.round(rect.top)},${Math.round(rect.width)}x${Math.round(rect.height)}`)

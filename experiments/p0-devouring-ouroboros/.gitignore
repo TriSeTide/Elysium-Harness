@@ -1,3 +1,5 @@
 node_modules/
 artifacts/
+local-models/
+src/host/renderer/vendor/
 *.log

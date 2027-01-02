@@ -138,6 +138,7 @@ async function main() {
       P0_HOST_LOG: hostLog,
       P0_ARTIFACTS_DIR: ARTIFACTS,
       P0_HOST_DEBUG: '1',
+      ...(process.env.P0_LIVE2D_MODEL ? { P0_LIVE2D_MODEL: process.env.P0_LIVE2D_MODEL } : {}),
     }, userDataHost)
 
     // The host registers on startup; /admin/place returns 404 until it has.
@@ -158,6 +159,13 @@ async function main() {
 
     const pose = await tool(gateway, 'pet_pose', { pose: 'wave' })
     assert.equal(pose.ok, true, `pose failed: ${JSON.stringify(pose)}`)
+    await sleep(700)
+    const happy = await tool(gateway, 'pet_pose', { pose: 'happy' })
+    assert.equal(happy.ok, true, `happy pose failed: ${JSON.stringify(happy)}`)
+    await sleep(700)
+    const sleepPose = await tool(gateway, 'pet_pose', { pose: 'sleep' })
+    assert.equal(sleepPose.ok, true, `sleep pose failed: ${JSON.stringify(sleepPose)}`)
+    await sleep(700)
     const say = await tool(gateway, 'pet_say', { text: 'P0 透明宿主在线' })
     assert.equal(say.ok, true, `say failed: ${JSON.stringify(say)}`)
     const move = await tool(gateway, 'pet_move', { x: 0.1, y: 0.1 })
